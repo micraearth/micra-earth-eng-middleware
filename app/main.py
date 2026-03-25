@@ -13,10 +13,12 @@ import struct
 import ctypes
 import ctypes.util
 from fastapi.responses import JSONResponse
+from groq import Groq
 
 load_dotenv()
 app = FastAPI()
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 WHISPER_CLI = os.getenv("WHISPER_CLI_PATH")
 WHISPER_MODEL = os.getenv("WHISPER_MODEL_PATH")
 LARAVEL_BASE_URL = os.getenv("LARAVEL_BASE_URL", "https://micra.earth")
@@ -49,8 +51,8 @@ def save_log(player_uuid, character_id, user_text, reply_text):
 
 def transcribe(audio_path: str) -> str:
     with open(audio_path, "rb") as f:
-        result = client.audio.transcriptions.create(
-            model="whisper-1",
+        result = groq_client.audio.transcriptions.create(
+            model="whisper-large-v3",
             file=f,
             language="en"
         )
@@ -232,14 +234,36 @@ async def mc_voice(request: Request, x_player_uuid: str = Header(default="")):
 
     audio_bytes = speech.read()
     print(f"[TIMING] tts: {time.time()-t0:.2f}s")
+    
     save_log(player_uuid, CHARACTER_ID, user_text, reply_text)
+
+    # 和訳生成
+    japanese_text = ""
+    if reply_text:
+        try:
+            tr = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[
+                    {"role": "system", "content": "Translate the following English to natural Japanese. Output only the translation."},
+                    {"role": "user", "content": reply_text}
+                ]
+            )
+            japanese_text = tr.choices[0].message.content.strip()
+        except Exception as e:
+            print(f"[WARN] Translation failed: {e}")
 
     # クリーンアップ
     for p in [wav_path, wav16_path]:
         if os.path.exists(p):
             os.unlink(p)
 
-    return Response(content=audio_bytes, media_type="application/octet-stream")
+    audio_b64 = base64.b64encode(audio_bytes).decode()
+    return JSONResponse({
+        "audio_base64": audio_b64,
+        "user_text": user_text,
+        "english": reply_text,
+        "japanese": japanese_text
+    })
 
 @app.get("/health")
 def health():
